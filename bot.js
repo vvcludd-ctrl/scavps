@@ -3,11 +3,21 @@ const config = require('./config.json');
 const db = require('./database');
 const scanner = require('./tools');
 
+// ==========================================
+// ✅ FIX #1: GLOBAL SAFETY NET (Anti Crash)
+// ==========================================
+process.on('unhandledRejection', (reason) => {
+    console.error('[UNHANDLED REJECTION]', reason?.message || reason);
+});
+
+process.on('uncaughtException', (err) => {
+    console.error('[UNCAUGHT EXCEPTION]', err.message);
+});
+
 const bot = new Telegraf(config.BOT_TOKEN, { handlerTimeout: 300000 });
 
 // ==========================================
 // 1. SESSION & ERROR HANDLER
-// ✅ FIX BUG 2: Session key pakai chatId_userId (aman untuk private & grup)
 // ==========================================
 const sessions = new Map();
 bot.use((ctx, next) => {
@@ -23,17 +33,58 @@ bot.use((ctx, next) => {
     return next();
 });
 
-// Helper untuk reset session tool (dipakai di banyak tempat)
 function resetToolSession(ctx) {
     ctx.session.tool = null;
     ctx.session.toolName = null;
 }
 
+// ==========================================
+// ✅ FIX #2: BOT CATCH PINTAR
+// ==========================================
 bot.catch((err, ctx) => {
-    console.error(`[ERROR] ${ctx.updateType}:`, err.message);
-    if (err.description && err.description.includes('message is not modified')) return;
+    const errMsg = err?.message || String(err);
+    const errDesc = err?.response?.description || err?.description || '';
+    
+    const ignorable = [
+        'message is not modified',
+        'query is too old',
+        'query ID is invalid',
+        'ETIMEDOUT',
+        'ECONNRESET',
+        'ECONNREFUSED',
+        'socket hang up'
+    ];
+    
+    if (ignorable.some(e => errMsg.includes(e) || errDesc.includes(e))) {
+        console.warn(`[IGNORED] ${ctx.updateType || 'unknown'}: ${errMsg}`);
+        return;
+    }
+    
+    console.error(`[ERROR] ${ctx.updateType}:`, errMsg);
     ctx.reply('⚠️ Terjadi kesalahan sistem. Silakan coba lagi.').catch(() => {});
 });
+
+// ==========================================
+// ✅ FIX #3: SAFE ANSWER CALLBACK QUERY
+// ==========================================
+function safeAnswer(ctx, text, options = {}) {
+    return ctx.answerCbQuery(text, options).catch(() => {});
+}
+
+// ==========================================
+// ✅ FIX #4: OWNERSHIP CHECK (Anti data leak)
+// ==========================================
+function checkOwnership(ctx, data) {
+    if (!data) {
+        safeAnswer(ctx, '❌ Data tidak ditemukan.', { show_alert: true });
+        return false;
+    }
+    if (String(data.telegram_id) !== String(ctx.from.id)) {
+        safeAnswer(ctx, '❌ Anda tidak punya akses ke scan ini.', { show_alert: true });
+        return false;
+    }
+    return true;
+}
 
 // ==========================================
 // 2. MIDDLEWARE WHITELIST
@@ -154,22 +205,21 @@ bot.start((ctx) => {
                         `<i>Harap tunggu hingga proses selesai sebelum menjalankan perintah lain.</i>`,
                         { parse_mode: 'HTML' });
     }
-    resetToolSession(ctx); // ✅ FIX BUG 1
+    resetToolSession(ctx);
     showMainMenu(ctx, false);
 });
 
 bot.action('menu_utama', (ctx) => {
-    if (ctx.session.isScanning) return ctx.answerCbQuery('⏳ Scan sedang berjalan. Mohon tunggu.', { show_alert: true });
-    resetToolSession(ctx); // ✅ FIX BUG 1: Bersihkan session saat kembali ke menu utama
+    if (ctx.session.isScanning) return safeAnswer(ctx, '⏳ Scan sedang berjalan. Mohon tunggu.', { show_alert: true });
+    resetToolSession(ctx);
     showMainMenu(ctx, true);
-    ctx.answerCbQuery();
+    safeAnswer(ctx);
 });
 
 // ==========================================
 // 4B. NETWORK UTILITIES MENU
 // ==========================================
 bot.action('network_utils', (ctx) => {
-    // ✅ FIX BUG 1: Bersihkan session saat kembali ke Network Utilities
     resetToolSession(ctx);
     
     const text = `📡 <b>NETWORK UTILITIES</b>\n` +
@@ -190,16 +240,14 @@ bot.action('network_utils', (ctx) => {
     ]);
     
     ctx.editMessageText(text, { parse_mode: 'HTML', ...keyboard }).catch(() => {});
-    ctx.answerCbQuery();
+    safeAnswer(ctx);
 });
 
 // ==========================================
 // 5. PROFILE, SUPPORT, ABOUT
 // ==========================================
 bot.action('profile_menu', (ctx) => {
-    // ✅ FIX BUG 1: Bersihkan session saat navigasi
     resetToolSession(ctx);
-    
     const user = ctx.from;
     const stats = db.getUserStats(user.id);
     const regDate = stats.user && stats.user.added_at ? new Date(stats.user.added_at + 'Z').toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', dateStyle: 'medium', timeStyle: 'short' }) : 'N/A';
@@ -219,12 +267,11 @@ bot.action('profile_menu', (ctx) => {
         parse_mode: 'HTML',
         ...Markup.inlineKeyboard([[Markup.button.callback('🔙 Kembali ke Menu', 'menu_utama')]])
     }).catch(() => {});
-    ctx.answerCbQuery();
+    safeAnswer(ctx);
 });
 
 bot.action('support_menu', (ctx) => {
     resetToolSession(ctx);
-    
     const text = `🆘 <b>SUPPORT / BANTUAN</b>\n` +
                  `━━━━━━━━━━━━━━━━━━━━━\n\n` +
                  `Butuh bantuan? Hubungi admin:\n\n` +
@@ -239,12 +286,11 @@ bot.action('support_menu', (ctx) => {
         parse_mode: 'HTML',
         ...Markup.inlineKeyboard([[Markup.button.callback('🔙 Kembali ke Menu', 'menu_utama')]])
     }).catch(() => {});
-    ctx.answerCbQuery();
+    safeAnswer(ctx);
 });
 
 bot.action('about_menu', (ctx) => {
     resetToolSession(ctx);
-    
     const text = `ℹ️ <b>TENTANG BOT</b>\n` +
                  `━━━━━━━━━━━━━━━━━━━━━\n\n` +
                  `Bot ini dikembangkan sebagai alat bantu untuk\n` +
@@ -265,14 +311,14 @@ bot.action('about_menu', (ctx) => {
         parse_mode: 'HTML',
         ...Markup.inlineKeyboard([[Markup.button.callback('🔙 Kembali ke Menu', 'menu_utama')]])
     }).catch(() => {});
-    ctx.answerCbQuery();
+    safeAnswer(ctx);
 });
 
 // ==========================================
 // 6. ADMIN PANEL
 // ==========================================
 bot.action('admin_panel', (ctx) => {
-    if (!db.isAdmin(ctx.from.id, config.ADMIN_ID)) return ctx.answerCbQuery('Akses ditolak.');
+    if (!db.isAdmin(ctx.from.id, config.ADMIN_ID)) return safeAnswer(ctx, 'Akses ditolak.', { show_alert: true });
     resetToolSession(ctx);
     
     const users = db.getAllUsers();
@@ -294,13 +340,16 @@ bot.action('admin_panel', (ctx) => {
             [Markup.button.callback('🔙 Kembali ke Menu', 'menu_utama')]
         ])
     }).catch(() => {});
-    ctx.answerCbQuery();
+    safeAnswer(ctx);
 });
 
 bot.action('admin_listusers', (ctx) => {
-    if (!db.isAdmin(ctx.from.id, config.ADMIN_ID)) return ctx.answerCbQuery('Akses ditolak.');
+    if (!db.isAdmin(ctx.from.id, config.ADMIN_ID)) return safeAnswer(ctx, 'Akses ditolak.', { show_alert: true });
     const users = db.getAllUsers();
-    if (users.length === 0) return ctx.editMessageText('📋 Belum ada user terdaftar.', { ...Markup.inlineKeyboard([[Markup.button.callback('🔙 Kembali', 'admin_panel')]]) });
+    if (users.length === 0) {
+        ctx.editMessageText('📋 Belum ada user terdaftar.', { ...Markup.inlineKeyboard([[Markup.button.callback('🔙 Kembali', 'admin_panel')]]) }).catch(() => {});
+        return safeAnswer(ctx);
+    }
     
     let list = `📋 <b>DAFTAR USER (${users.length})</b>\n━━━━━━━━━━━━━━━━━━━━━\n\n`;
     users.slice(0, 20).forEach((u, i) => {
@@ -312,7 +361,7 @@ bot.action('admin_listusers', (ctx) => {
         parse_mode: 'HTML',
         ...Markup.inlineKeyboard([[Markup.button.callback('🔙 Kembali', 'admin_panel')]])
     }).catch(() => {});
-    ctx.answerCbQuery();
+    safeAnswer(ctx);
 });
 
 bot.command('adduser', (ctx) => {
@@ -345,61 +394,61 @@ bot.command('id', (ctx) => {
 });
 
 // ==========================================
-// 7. TOOL CONFIG & RICH INFO
+// 7. TOOL CONFIG
 // ==========================================
 const toolConfig = {
     scan_website: {
         key: 'website-scanner', name: 'Website Scanner', emoji: '🌐', target: 'URL Website',
-        about: 'Website Scanner adalah alat pemindaian komprehensif yang menganalisis kerentanan umum pada sebuah website. Menggunakan engine canggih untuk mendeteksi celah keamanan yang sering dieksploitasi oleh attacker.',
+        about: 'Website Scanner adalah alat pemindaian komprehensif yang menganalisis kerentanan umum pada sebuah website.',
         checks: ['Kerentanan versi PHP/CMS', 'Missing security headers', 'Insecure cookie settings', 'Server software disclosure', 'Email address exposure', 'Security.txt file'],
         example: 'https://domainanda.com',
         benefit: 'Deteksi dini kerentanan umum sebelum attacker memanfaatkannya.'
     },
     scan_whois: {
         key: 'whois', name: 'Whois Lookup', emoji: '🔍', target: 'Domain / IP',
-        about: 'Whois adalah protokol query untuk mencari informasi kepemilikan dan registrasi sebuah domain atau alamat IP. Sangat berguna untuk investigasi dan OSINT.',
+        about: 'Whois adalah protokol query untuk mencari informasi kepemilikan dan registrasi sebuah domain atau alamat IP.',
         checks: ['Nama pemilik / registrant', 'Organisasi & alamat', 'Email & nomor telepon kontak', 'Tanggal registrasi & kadaluarsa', 'Name server (DNS)', 'Status domain'],
         example: 'domainanda.com atau 192.168.1.1',
         benefit: 'Ketahui siapa pemilik di balik sebuah domain atau alamat IP.'
     },
     scan_recon: {
         key: 'website-recon', name: 'Website Recon & WAF', emoji: '🛡️', target: 'URL Website',
-        about: 'Memindai teknologi website DAN mendeteksi Web Application Firewall (WAF) dalam satu kali scan. Sangat berguna untuk OSINT dan profiling target.',
-        checks: ['Deteksi keberadaan WAF', 'Identifikasi vendor WAF (Cloudflare, dll)', 'Fingerprint OS & Server (Nginx, Apache)', 'Deteksi Framework (Laravel, React)', 'Screenshot website otomatis'],
+        about: 'Memindai teknologi website DAN mendeteksi Web Application Firewall (WAF) dalam satu kali scan.',
+        checks: ['Deteksi keberadaan WAF', 'Identifikasi vendor WAF (Cloudflare, dll)', 'Fingerprint OS & Server', 'Deteksi Framework', 'Screenshot website otomatis'],
         example: 'https://domainanda.com',
         benefit: 'Dapatkan profil lengkap target: WAF + Tech Stack sekaligus.'
     },
     scan_ssl: {
         key: 'ssl-tls', name: 'SSL/TLS Scanner', emoji: '🔒', target: 'Domain',
-        about: 'SSL/TLS Scanner memeriksa konfigurasi keamanan sertifikat SSL/TLS pada port 443. Memastikan enkripsi berjalan dengan baik dan tidak ada celah kriptografi.',
-        checks: ['Validitas sertifikat SSL', 'Protokol yang didukung (TLS 1.0/1.1/1.2/1.3)', 'Cipher suite yang lemah', 'Heartbleed vulnerability', 'POODLE & BEAST attack', 'HSTS configuration'],
+        about: 'SSL/TLS Scanner memeriksa konfigurasi keamanan sertifikat SSL/TLS pada port 443.',
+        checks: ['Validitas sertifikat SSL', 'Protokol yang didukung', 'Cipher suite yang lemah', 'Heartbleed vulnerability', 'POODLE & BEAST attack', 'HSTS configuration'],
         example: 'domainanda.com',
         benefit: 'Pastikan komunikasi data website terenkripsi dengan aman.'
     },
     scan_subdomain: {
         key: 'subdomain-finder', name: 'Subdomain Finder', emoji: '🕵️', target: 'Domain',
-        about: 'Subdomain Finder mencari daftar subdomain aktif dari sebuah domain utama. Subdomain sering menjadi pintu masuk lemah karena kurangnya perhatian keamanan.',
-        checks: ['Enumerasi subdomain aktif', 'Deteksi wildcard DNS', 'IP address tiap subdomain', 'Web details (jika tersedia)', 'Server-side info'],
+        about: 'Subdomain Finder mencari daftar subdomain aktif dari sebuah domain utama.',
+        checks: ['Enumerasi subdomain aktif', 'Deteksi wildcard DNS', 'IP address tiap subdomain', 'Web details', 'Server-side info'],
         example: 'domainanda.com',
         benefit: 'Temukan aset digital yang mungkin terlewat dari pengawasan.'
     },
     scan_wp: {
         key: 'wordpress-scanner', name: 'WordPress Scanner', emoji: '📝', target: 'URL WordPress',
-        about: 'WordPress Scanner adalah alat khusus (mirip WPScan) untuk memindai kerentanan pada situs berbasis CMS WordPress. WordPress digunakan oleh 43% website dunia.',
+        about: 'WordPress Scanner adalah alat khusus (mirip WPScan) untuk memindai kerentanan pada situs berbasis CMS WordPress.',
         checks: ['Deteksi versi WordPress', 'Plugin & theme terpasang', 'File readme & license terbuka', 'User enumeration', 'Kerentanan plugin (CVE)', 'Konfigurasi XML-RPC'],
         example: 'https://domainanda.com',
         benefit: 'Deteksi plugin/themes usang yang rentan dieksploitasi.'
     },
     scan_icmp: {
         key: 'icmp-ping', name: 'ICMP Ping', emoji: '📡', target: 'Hostname / IP Address',
-        about: 'ICMP Ping digunakan untuk memeriksa apakah sebuah host atau server dapat dijangkau (reachable) dari jaringan publik. Berguna untuk troubleshooting konektivitas jaringan.',
+        about: 'ICMP Ping digunakan untuk memeriksa apakah sebuah host atau server dapat dijangkau dari jaringan publik.',
         checks: ['Status reachability host', 'RTT (Round Trip Time) latency', 'Packet loss percentage', 'IP address resolution'],
         example: '8.8.8.8 atau google.com',
         benefit: 'Ketahui apakah server target hidup dan terhubung ke internet.'
     },
     scan_domainfinder: {
         key: 'domain-finder', name: 'Domain Finder', emoji: '🏢', target: 'Domain Utama Perusahaan',
-        about: 'Domain Finder mencari SEMUA domain yang dimiliki oleh sebuah perusahaan berdasarkan reverse WHOIS dan OSINT. Tool ini memetakan seluruh aset digital perusahaan.',
+        about: 'Domain Finder mencari SEMUA domain yang dimiliki oleh sebuah perusahaan berdasarkan reverse WHOIS dan OSINT.',
         checks: ['Reverse WHOIS lookup', 'Organization mapping', 'Domain portfolio discovery', 'Subsidiary identification'],
         example: 'telkom.co.id',
         benefit: 'Petakan seluruh aset digital perusahaan (audit resmi).',
@@ -408,17 +457,15 @@ const toolConfig = {
 };
 
 // ==========================================
-// 8. TOOL CLICK HANDLER (DENGAN WARNING)
+// 8. TOOL CLICK HANDLER
 // ==========================================
 Object.keys(toolConfig).forEach(action => {
     bot.action(action, async (ctx) => {
-        if (ctx.session.isScanning) return ctx.answerCbQuery('⏳ Scan sedang berjalan.', { show_alert: true });
+        if (ctx.session.isScanning) return safeAnswer(ctx, '⏳ Scan sedang berjalan.', { show_alert: true });
         const t = toolConfig[action];
         
-        // Reset tool session terlebih dahulu (mencegah state nyangkut dari tool sebelumnya)
         resetToolSession(ctx);
         
-        // JANGAN set session kalau tool punya warning (butuh konfirmasi dulu)
         if (!t.warning) {
             ctx.session.tool = t.key;
             ctx.session.toolName = t.name;
@@ -441,7 +488,7 @@ Object.keys(toolConfig).forEach(action => {
         if (t.warning) {
             text += `🚨 <b>PERINGATAN HUKUM</b> 🚨\n` +
                     `<blockquote>Tool ini mencari SEMUA domain milik sebuah perusahaan.\n\n` +
-                    `⚠️ <b>PENTING:</b> Masukkan <b>DOMAIN UTAMA</b> perusahaan (contoh: <code>telkom.co.id</code>), BUKAN nama perusahaan (seperti "PT Telkom").\n\n` +
+                    `⚠️ <b>PENTING:</b> Masukkan <b>DOMAIN UTAMA</b> perusahaan (contoh: <code>telkom.co.id</code>), BUKAN nama perusahaan.\n\n` +
                     `✅ <b>DIPERBOLEHKAN:</b>\n` +
                     `├ Domain perusahaan Anda sendiri\n` +
                     `├ Riset resmi dengan izin tertulis\n` +
@@ -469,20 +516,18 @@ Object.keys(toolConfig).forEach(action => {
                 ...Markup.inlineKeyboard([[Markup.button.callback('❌ Batalkan', backTarget)]])
             }).catch(() => {});
         }
-        ctx.answerCbQuery();
+        safeAnswer(ctx);
     });
 });
 
-// Handler konfirmasi untuk tool dengan warning
 bot.action(/^confirm_(.+)$/, async (ctx) => {
     const action = ctx.match[1];
     const t = toolConfig[action];
-    if (!t || !t.warning) return ctx.answerCbQuery('❌ Invalid action.', { show_alert: true });
+    if (!t || !t.warning) return safeAnswer(ctx, '❌ Invalid action.', { show_alert: true });
     
     ctx.session.tool = t.key;
     ctx.session.toolName = t.name;
     
-    // Audit log untuk domain-finder
     if (t.key === 'domain-finder') {
         const auditTime = new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' });
         console.log(`[AUDIT DOMAIN-FINDER] User ${ctx.from.id} (@${ctx.from.username || 'N/A'}) confirmed at ${auditTime}`);
@@ -511,18 +556,22 @@ bot.action(/^confirm_(.+)$/, async (ctx) => {
         parse_mode: 'HTML',
         ...Markup.inlineKeyboard([[Markup.button.callback('❌ Batalkan', 'network_utils')]])
     }).catch(() => {});
-    ctx.answerCbQuery();
+    safeAnswer(ctx);
 });
 
 // ==========================================
 // 9. SCAN PROCESS (BACKGROUND + ANTREAN)
 // ==========================================
 const MAX_CONCURRENT = 3;
+const MAX_WAITING = 10; // ✅ FIX: Queue limit
 let running = 0;
 const waiting = [];
 
-const acquire = () => new Promise(resolve => {
+const acquire = () => new Promise((resolve, reject) => {
     if (running < MAX_CONCURRENT) { running++; resolve(); }
+    else if (waiting.length >= MAX_WAITING) {
+        reject(new Error('Server sedang sibuk. Antrean penuh, coba lagi dalam beberapa menit.'));
+    }
     else waiting.push(resolve);
 });
 const release = () => {
@@ -554,7 +603,6 @@ function buildSummaryText(data) {
         text += `</blockquote>`;
     } else if (data.tool.key === 'domain-finder') {
         if (total === 0) {
-            // ✅ FIX BUG 4: Pesan lebih netral & tidak misleading
             text += `📊 <b>HASIL PENCARIAN</b>\n` +
                     `<blockquote>ℹ️ Tidak ada domain tambahan ditemukan.\n\n` +
                     `<b>Kemungkinan penyebab:</b>\n` +
@@ -607,7 +655,7 @@ async function runScan(ctx, initMsg, target, toolKey, toolName, isRawTool) {
     try {
         if (running >= MAX_CONCURRENT) {
             await ctx.telegram.editMessageText(ctx.chat.id, initMsg.message_id, null,
-                `⏳ <b>ANTRE</b>\n\n<i>Semua mesin pemindai sedang dipakai. Scan Anda akan mulai otomatis.</i>`,
+                `⏳ <b>ANTRE</b>\n\n<i>Semua mesin pemindai sedang dipakai. Scan Anda akan mulai otomatis.\nPosisi antrean: ${waiting.length + 1}</i>`,
                 { parse_mode: 'HTML' }).catch(() => {});
         }
         await acquire();
@@ -632,6 +680,8 @@ async function runScan(ctx, initMsg, target, toolKey, toolName, isRawTool) {
         let errorMsg = `<b>❌ PEMINDAIAN GAGAL</b>\n\n`;
         if (err.message.includes('limit') || err.message.includes('quota')) {
             errorMsg += `<blockquote>Batas kuota harian telah habis. Silakan coba lagi besok.</blockquote>`;
+        } else if (err.message.includes('Antrean penuh') || err.message.includes('sibuk')) {
+            errorMsg += `<blockquote>${escapeHTML(err.message)}</blockquote>`;
         } else {
             errorMsg += `<blockquote><i>${escapeHTML(err.message)}</i></blockquote>`;
         }
@@ -660,7 +710,6 @@ bot.on('text', async (ctx) => {
     const toolName = ctx.session.toolName;
     const isRawTool = RAW_TOOLS.includes(toolKey);
 
-    // ✅ FIX BUG 1: Reset tool session segera setelah diambil
     ctx.session.tool = null;
     ctx.session.isScanning = true;
     ctx.session.currentTarget = target;
@@ -673,28 +722,25 @@ bot.on('text', async (ctx) => {
 });
 
 // ==========================================
-// 10. FINDING DETAIL
+// 10. FINDING DETAIL (dengan ownership check)
 // ==========================================
 bot.action(/find_(\d+)_(\d+)/, async (ctx) => {
     const index = parseInt(ctx.match[1]);
     const scanId = ctx.match[2];
     const data = db.getScan(scanId);
 
-    if (!data || !data.findings || data.findings.length === 0) {
-        return ctx.answerCbQuery('Data temuan tidak ditemukan.', { show_alert: true });
+    // ✅ FIX: Ownership check
+    if (!checkOwnership(ctx, data)) return;
+    if (!data.findings || data.findings.length === 0) {
+        return safeAnswer(ctx, 'Data temuan tidak ditemukan.', { show_alert: true });
     }
-
-    // ✅ FIX BUG 3: Bounds check index
     if (index < 0 || index >= data.findings.length) {
-        return ctx.answerCbQuery('❌ Index temuan tidak valid. Silakan refresh dari Ringkasan.', { show_alert: true });
+        return safeAnswer(ctx, '❌ Index temuan tidak valid. Silakan refresh dari Ringkasan.', { show_alert: true });
     }
 
     const f = data.findings[index];
-    if (!f) {
-        return ctx.answerCbQuery('❌ Data temuan kosong. Silakan refresh.', { show_alert: true });
-    }
+    if (!f) return safeAnswer(ctx, '❌ Data temuan kosong. Silakan refresh.', { show_alert: true });
     
-    // Handle jika ini adalah hasil Domain Finder
     if (data.tool.key === 'domain-finder') {
         let text = `🏢 <b>DETAIL DOMAIN #${index + 1}</b>\n`;
         text += `━━━━━━━━━━━━━━━━━━━━━\n\n`;
@@ -716,7 +762,7 @@ bot.action(/find_(\d+)_(\d+)/, async (ctx) => {
                 [Markup.button.callback('🔙 Kembali ke Ringkasan', `back_summary_${scanId}`)]
             ]) 
         }).catch(() => {});
-        return ctx.answerCbQuery();
+        return safeAnswer(ctx);
     }
 
     const riskLabel = { high: 'HIGH', medium: 'MEDIUM', low: 'LOW', info: 'INFO', critical: 'CRITICAL' }[f.riskLevel] || 'UNKNOWN';
@@ -736,23 +782,12 @@ bot.action(/find_(\d+)_(\d+)/, async (ctx) => {
     if (f.cves) text += `🆔 <b>CVE:</b> ${f.cves.map(c => `<code>${c}</code>`).join(', ')}`;
     text += `</blockquote>\n\n`;
     
-    if (f.description) {
-        text += `<b>📝 DESKRIPSI</b>\n<i>${escapeHTML(truncate(f.description, 600))}</i>\n\n`;
-    }
-    
-    if (f.riskExplanation) {
-        text += `<b>⚠️ RISIKO</b>\n<i>${escapeHTML(truncate(f.riskExplanation, 500))}</i>\n\n`;
-    }
-    
-    if (f.recommendation) {
-        text += `<b>💡 REKOMENDASI</b>\n${escapeHTML(truncate(f.recommendation, 600))}\n`;
-    }
+    if (f.description) text += `<b>📝 DESKRIPSI</b>\n<i>${escapeHTML(truncate(f.description, 600))}</i>\n\n`;
+    if (f.riskExplanation) text += `<b>⚠️ RISIKO</b>\n<i>${escapeHTML(truncate(f.riskExplanation, 500))}</i>\n\n`;
+    if (f.recommendation) text += `<b>💡 REKOMENDASI</b>\n${escapeHTML(truncate(f.recommendation, 600))}\n`;
 
     const buttons = [];
-    if (f.requestResponseUrl) {
-        buttons.push([Markup.button.url('🖥️ Raw Request/Response', f.requestResponseUrl)]);
-    }
-    
+    if (f.requestResponseUrl) buttons.push([Markup.button.url('🖥️ Raw Request/Response', f.requestResponseUrl)]);
     buttons.push([Markup.button.callback('📄 Detail Lengkap (Evidence & Refs)', `full_${index}_${scanId}`)]);
 
     const navRow = [];
@@ -764,27 +799,27 @@ bot.action(/find_(\d+)_(\d+)/, async (ctx) => {
     buttons.push([Markup.button.callback('🔙 Kembali ke Ringkasan', `back_summary_${scanId}`)]);
 
     await ctx.editMessageText(text, { parse_mode: 'HTML', ...Markup.inlineKeyboard(buttons) }).catch(() => {});
-    ctx.answerCbQuery();
+    safeAnswer(ctx);
 });
 
 // ==========================================
-// 11. FULL DETAIL
+// 11. FULL DETAIL (dengan ownership check)
 // ==========================================
 bot.action(/full_(\d+)_(\d+)/, async (ctx) => {
     const index = parseInt(ctx.match[1]);
     const scanId = ctx.match[2];
     const data = db.getScan(scanId);
-    if (!data) return ctx.answerCbQuery('Data tidak ditemukan.');
 
-    // ✅ FIX BUG 3: Bounds check
+    // ✅ FIX: Ownership check
+    if (!checkOwnership(ctx, data)) return;
     if (!data.findings || index < 0 || index >= data.findings.length) {
-        return ctx.answerCbQuery('❌ Data temuan tidak valid.', { show_alert: true });
+        return safeAnswer(ctx, '❌ Data temuan tidak valid.', { show_alert: true });
     }
 
     const f = data.findings[index];
-    if (!f) return ctx.answerCbQuery('❌ Data temuan kosong.', { show_alert: true });
+    if (!f) return safeAnswer(ctx, '❌ Data temuan kosong.', { show_alert: true });
 
-    ctx.answerCbQuery('⏳ Menyiapkan detail lengkap...');
+    safeAnswer(ctx, '⏳ Menyiapkan detail lengkap...');
 
     let full = `<b>📄 DETAIL LENGKAP #${index + 1}</b>\n`;
     full += `<b>${escapeHTML(f.name)}</b>\n\n`;
@@ -819,85 +854,115 @@ bot.action(/full_(\d+)_(\d+)/, async (ctx) => {
         await ctx.replyWithDocument(
             { source: buffer, filename: `Finding_${index + 1}_${scanId}.txt` },
             { caption: `📄 Detail lengkap untuk temuan #${index + 1}` }
-        );
+        ).catch(() => {});
     } else {
         await ctx.reply(full, {
             parse_mode: 'HTML',
             ...Markup.inlineKeyboard([[Markup.button.callback('🔙 Kembali ke Detail', `find_${index}_${scanId}`)]])
-        });
+        }).catch(() => {});
     }
 });
 
 // ==========================================
-// 12. BACK TO SUMMARY
+// 12. BACK TO SUMMARY (dengan ownership check)
 // ==========================================
 bot.action(/^back_summary_(\d+)$/, async (ctx) => {
     const data = db.getScan(ctx.match[1]);
-    if (!data) return ctx.answerCbQuery('Data tidak ditemukan.');
+    if (!checkOwnership(ctx, data)) return;
     await ctx.editMessageText(buildSummaryText(data), {
         parse_mode: 'HTML', ...buildSummaryButtons(data)
     }).catch(() => {});
-    ctx.answerCbQuery();
+    safeAnswer(ctx);
 });
 
 // ==========================================
-// 13. FILE DOWNLOAD HANDLERS
+// 13. FILE DOWNLOAD HANDLERS (dengan ownership + escape caption)
 // ==========================================
 bot.action(/dl_pdf_(\d+)/, async (ctx) => {
-    const data = db.getScan(ctx.match[1]);
-    if (!data || !data.pdfReport || !data.pdfReport.buffer) {
-        return ctx.answerCbQuery('❌ PDF tidak tersedia untuk modul ini.', { show_alert: true });
-    }
-    ctx.answerCbQuery('⏳ Memproses PDF...');
-    let pdfBuffer = data.pdfReport.buffer;
-    if (pdfBuffer && pdfBuffer.type === 'Buffer' && Array.isArray(pdfBuffer.data)) {
-        pdfBuffer = Buffer.from(pdfBuffer.data);
-    }
-    const safeTool = data.tool.title.replace(/[^a-zA-Z0-9]/g, '_');
     try {
+        const data = db.getScan(ctx.match[1]);
+        if (!checkOwnership(ctx, data)) return;
+        if (!data.pdfReport || !data.pdfReport.buffer) {
+            return safeAnswer(ctx, '❌ PDF tidak tersedia untuk modul ini.', { show_alert: true });
+        }
+        
+        safeAnswer(ctx, '⏳ Memproses PDF...');
+        
+        let pdfBuffer = data.pdfReport.buffer;
+        if (pdfBuffer && pdfBuffer.type === 'Buffer' && Array.isArray(pdfBuffer.data)) {
+            pdfBuffer = Buffer.from(pdfBuffer.data);
+        }
+        const safeTool = data.tool.title.replace(/[^a-zA-Z0-9]/g, '_');
+        
+        // ✅ FIX: Escape HTML di caption
         await ctx.replyWithDocument(
             { source: pdfBuffer, filename: `Laporan_${safeTool}_${data.scanId}.pdf` },
-            { caption: `📄 <b>Laporan PDF</b>\nModul: ${data.tool.title}\nTarget: ${data.target.resolved}`, parse_mode: 'HTML' }
-        );
-    } catch (err) { ctx.reply('❌ Gagal mengirim PDF.'); }
+            { caption: `📄 <b>Laporan PDF</b>\nModul: ${escapeHTML(data.tool.title)}\nTarget: ${escapeHTML(data.target.resolved)}`, parse_mode: 'HTML' }
+        ).catch((e) => console.warn('[DL_PDF] Gagal kirim:', e.message));
+    } catch (err) {
+        console.error('[DL_PDF]', err.message);
+    }
 });
 
 bot.action(/dl_json_(\d+)/, async (ctx) => {
-    const data = db.getScan(ctx.match[1]);
-    if (!data) return ctx.answerCbQuery('Data tidak ditemukan.');
-    ctx.answerCbQuery('⏳ Memproses JSON...');
-    const clean = { ...data };
-    if (clean.pdfReport && clean.pdfReport.buffer) delete clean.pdfReport.buffer;
-    const buffer = Buffer.from(JSON.stringify(clean, null, 2), 'utf-8');
-    const safeTool = data.tool.title.replace(/[^a-zA-Z0-9]/g, '_');
-    await ctx.replyWithDocument(
-        { source: buffer, filename: `Data_${safeTool}_${data.scanId}.json` },
-        { caption: `📦 <b>Raw JSON</b>\nModul: ${data.tool.title}\nTarget: ${data.target.resolved}`, parse_mode: 'HTML' }
-    );
+    try {
+        const data = db.getScan(ctx.match[1]);
+        if (!checkOwnership(ctx, data)) return;
+        
+        safeAnswer(ctx, '⏳ Memproses JSON...');
+        
+        const clean = { ...data };
+        if (clean.pdfReport && clean.pdfReport.buffer) delete clean.pdfReport.buffer;
+        const buffer = Buffer.from(JSON.stringify(clean, null, 2), 'utf-8');
+        const safeTool = data.tool.title.replace(/[^a-zA-Z0-9]/g, '_');
+        
+        await ctx.replyWithDocument(
+            { source: buffer, filename: `Data_${safeTool}_${data.scanId}.json` },
+            { caption: `📦 <b>Raw JSON</b>\nModul: ${escapeHTML(data.tool.title)}\nTarget: ${escapeHTML(data.target.resolved)}`, parse_mode: 'HTML' }
+        ).catch((e) => console.warn('[DL_JSON] Gagal kirim:', e.message));
+    } catch (err) {
+        console.error('[DL_JSON]', err.message);
+    }
 });
 
 bot.action(/dl_txt_(\d+)/, async (ctx) => {
-    const data = db.getScan(ctx.match[1]);
-    if (!data || !data.rawOutput) return ctx.answerCbQuery('❌ Raw TXT tidak tersedia.');
-    ctx.answerCbQuery('⏳ Memproses TXT...');
-    const textOutput = Array.isArray(data.rawOutput) ? data.rawOutput.join('\n') : String(data.rawOutput);
-    const buffer = Buffer.from(textOutput, 'utf-8');
-    const safeTool = data.tool.title.replace(/[^a-zA-Z0-9]/g, '_');
-    await ctx.replyWithDocument(
-        { source: buffer, filename: `Raw_${safeTool}_${data.scanId}.txt` },
-        { caption: `📝 <b>Raw Text</b>\nModul: ${data.tool.title}\nTarget: ${data.target.resolved}`, parse_mode: 'HTML' }
-    );
+    try {
+        const data = db.getScan(ctx.match[1]);
+        if (!checkOwnership(ctx, data)) return;
+        if (!data.rawOutput) return safeAnswer(ctx, '❌ Raw TXT tidak tersedia.', { show_alert: true });
+        
+        safeAnswer(ctx, '⏳ Memproses TXT...');
+        
+        const textOutput = Array.isArray(data.rawOutput) ? data.rawOutput.join('\n') : String(data.rawOutput);
+        const buffer = Buffer.from(textOutput, 'utf-8');
+        const safeTool = data.tool.title.replace(/[^a-zA-Z0-9]/g, '_');
+        
+        await ctx.replyWithDocument(
+            { source: buffer, filename: `Raw_${safeTool}_${data.scanId}.txt` },
+            { caption: `📝 <b>Raw Text</b>\nModul: ${escapeHTML(data.tool.title)}\nTarget: ${escapeHTML(data.target.resolved)}`, parse_mode: 'HTML' }
+        ).catch((e) => console.warn('[DL_TXT] Gagal kirim:', e.message));
+    } catch (err) {
+        console.error('[DL_TXT]', err.message);
+    }
 });
 
-bot.action('noop', (ctx) => ctx.answerCbQuery());
+bot.action('noop', (ctx) => safeAnswer(ctx));
 
 // ==========================================
-// 14. LAUNCH
+// 14. LAUNCH (dengan dropPendingUpdates)
 // ==========================================
-bot.launch().then(() => {
+bot.launch({ dropPendingUpdates: true }).then(() => {
     console.log('====================================');
     console.log('🤖 PENTEST SCANNER BOT ONLINE');
+    console.log('✅ dropPendingUpdates: ON');
+    console.log('✅ Safety nets: ACTIVE');
+    console.log('✅ Ownership checks: ACTIVE');
+    console.log('✅ Queue limit: 10 waiting');
     console.log('====================================');
+}).catch((err) => {
+    console.error('❌ Gagal launch:', err.message);
+    process.exit(1);
 });
+
 process.once('SIGINT', () => bot.stop('SIGINT'));
 process.once('SIGTERM', () => bot.stop('SIGTERM'));
