@@ -1,0 +1,13 @@
+{
+  "name": "pentest-telegram-bot",
+  "version": "1.0.0",
+  "description": "Bot Telegram untuk Pentest-Tools Scanner",
+  "main": "bot.js",
+  "scripts": {
+    "start": "node bot.js"
+  },
+  "dependencies": {
+    "better-sqlite3": "^12.9.0",
+    "telegraf": "^4.16.3"
+  }
+}
