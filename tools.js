@@ -4,16 +4,15 @@ const path = require('path');
 const BASE_URL = 'https://pentest-tools.com';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
+// ✅ FIX: Hapus 'waf-detector' (dead code, sudah digabung ke website-recon)
 const TOOLS = {
     'website-scanner': { id: 170, title: 'Website Scanner', mode: 'url', rawOnly: false, path: '/website-vulnerability-scanning/website-scanner', params: { scan_type: 'light' } },
-    'website-recon': { id: 310, title: 'Website Recon', mode: 'url', rawOnly: false, path: '/information-gathering/website-reconnaissance-discover-web-application-technologies', params: null },
-    'waf-detector': { id: 310, title: 'WAF Detector', mode: 'url', rawOnly: false, path: '/information-gathering/web-application-firewall-detector', params: null },
+    'website-recon': { id: 310, title: 'Website Recon & WAF', mode: 'url', rawOnly: false, path: '/information-gathering/website-reconnaissance-discover-web-application-technologies', params: null },
     'ssl-tls': { id: 350, title: 'SSL/TLS Scanner', mode: 'hostname', rawOnly: false, path: '/network-vulnerability-scanning/ssl-tls-scanner', params: { check_alive: false, preset: 'custom', port_type: 'port_list', port_list: [443], scanning_engines: ['ssl_tls'], protocol_type: 'tcp' } },
     'subdomain-finder': { id: 20, title: 'Subdomain Finder', mode: 'domain', rawOnly: false, path: '/information-gathering/find-subdomains-of-domain', params: { scan_type: 'light', web_details: true, whois_info: false } },
     'whois': { id: 30, title: 'Whois Lookup', mode: 'domain', rawOnly: true, path: '/utils/whois-lookup-online', params: null },
     'icmp-ping': { id: 240, title: 'ICMP Ping', mode: 'hostname', rawOnly: true, path: '/utils/icmp-ping-online', params: null },
     'wordpress-scanner': { id: 270, title: 'WordPress Scanner', mode: 'url', rawOnly: false, path: '/cms-vulnerability-scanning/wordpress-scanner-online-wpscan', params: { scan_type: 'light' } },
-    // Mode dikembalikan ke 'domain' agar API tidak error
     'domain-finder': { id: 390, title: 'Domain Finder', mode: 'domain', rawOnly: false, path: '/information-gathering/find-domains-owned-by-company', params: null }
 };
 
@@ -42,10 +41,30 @@ function normalizeTarget(rawTarget, mode) {
     return mode === 'domain' ? noProto.replace(/:\d+$/, '') : noProto;
 }
 
+// ✅ FIX: Timeout helper untuk fetch (AbortController)
+async function fetchWithTimeout(url, options = {}, timeoutMs = 60000) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        const res = await fetch(url, { ...options, signal: controller.signal });
+        return res;
+    } catch (err) {
+        if (err.name === 'AbortError') {
+            throw new Error(`Request timeout setelah ${timeoutMs}ms: ${url.slice(0, 80)}`);
+        }
+        throw err;
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 async function createSession(toolPath = TOOLS['website-scanner'].path) {
     const cookies = {};
     const pageUrl = `${BASE_URL}${toolPath}`;
-    const pageRes = await fetch(pageUrl, { headers: { 'User-Agent': UA, 'Accept': 'text/html,application/xhtml+xml' } });
+    // ✅ FIX: Pakai fetchWithTimeout
+    const pageRes = await fetchWithTimeout(pageUrl, { 
+        headers: { 'User-Agent': UA, 'Accept': 'text/html,application/xhtml+xml' } 
+    }, 30000);
     if (!pageRes.ok) throw new Error(`failed to initialize page (HTTP ${pageRes.status})`);
     collectCookies(pageRes, cookies);
     const html = await pageRes.text();
@@ -53,10 +72,11 @@ async function createSession(toolPath = TOOLS['website-scanner'].path) {
     if (!csrfMatch) throw new Error('csrf token not found on page');
     const csrf = csrfMatch[1];
 
-    const tokRes = await fetch(`${BASE_URL}/api/auth/token`, {
+    // ✅ FIX: Pakai fetchWithTimeout
+    const tokRes = await fetchWithTimeout(`${BASE_URL}/api/auth/token`, {
         method: 'POST',
         headers: { 'User-Agent': UA, 'Accept': 'application/json', 'csrf-token': csrf, 'Cookie': formatCookieHeader(cookies), 'Origin': BASE_URL, 'Referer': pageUrl }
-    });
+    }, 30000);
     collectCookies(tokRes, cookies);
     if (!tokRes.ok) {
         const txt = await tokRes.text();
@@ -67,7 +87,7 @@ async function createSession(toolPath = TOOLS['website-scanner'].path) {
 
 async function apiRequest(endpoint, options = {}) {
     const session = options.session || await createSession();
-    const { method = 'GET', body, headers = {}, responseType = 'json' } = options;
+    const { method = 'GET', body, headers = {}, responseType = 'json', timeoutMs = 60000 } = options;
 
     const reqHeaders = {
         'User-Agent': UA,
@@ -80,10 +100,11 @@ async function apiRequest(endpoint, options = {}) {
     };
     if (body !== undefined && !reqHeaders['Content-Type']) reqHeaders['Content-Type'] = 'application/json';
 
-    const res = await fetch(`${BASE_URL}/api/auth${endpoint}`, {
+    // ✅ FIX: Pakai fetchWithTimeout + configurable timeout
+    const res = await fetchWithTimeout(`${BASE_URL}/api/auth${endpoint}`, {
         method, headers: reqHeaders,
         body: body !== undefined ? (typeof body === 'string' ? body : JSON.stringify(body)) : undefined
-    });
+    }, timeoutMs);
     collectCookies(res, session.cookies);
 
     if (responseType === 'pdf') {
@@ -139,14 +160,15 @@ async function startScan(target, toolKey = 'website-scanner', options = {}) {
     };
 }
 
-async function getStatus(scanId, session) { return (await apiRequest(`/scans_internal/${scanId}`, { session }))?.data || null; }
-async function getOutput(scanId, session) { return (await apiRequest(`/scans_internal/${scanId}/output`, { session }))?.data || null; }
-async function getRawOutput(scanId, session) { return (await apiRequest(`/scans/${scanId}/raw`, { session, responseType: 'json' }))?.data || null; }
-async function stopScan(scanId, session) { return apiRequest(`/scans/${scanId}/stop`, { method: 'POST', session }); }
+async function getStatus(scanId, session) { return (await apiRequest(`/scans_internal/${scanId}`, { session, timeoutMs: 30000 }))?.data || null; }
+async function getOutput(scanId, session) { return (await apiRequest(`/scans_internal/${scanId}/output`, { session, timeoutMs: 60000 }))?.data || null; }
+async function getRawOutput(scanId, session) { return (await apiRequest(`/scans/${scanId}/raw`, { session, responseType: 'json', timeoutMs: 30000 }))?.data || null; }
+async function stopScan(scanId, session) { return apiRequest(`/scans/${scanId}/stop`, { method: 'POST', session, timeoutMs: 15000 }); }
 
 async function downloadPdf(scanId, outPath = null, session = null) {
     if (!scanId) throw new Error('scanId is required');
-    const buf = await apiRequest(`/scans_internal/${scanId}/output`, { session, responseType: 'pdf' });
+    // ✅ FIX: Timeout lebih panjang untuk PDF (bisa besar)
+    const buf = await apiRequest(`/scans_internal/${scanId}/output`, { session, responseType: 'pdf', timeoutMs: 120000 });
     if (outPath) {
         const resolved = path.resolve(outPath);
         fs.writeFileSync(resolved, buf);
@@ -218,6 +240,19 @@ function summarizeFindings(output) {
         };
     });
 
+    // ✅ FIX: Validation — log warning kalau findings kosong tapi list tidak kosong (parser mungkin gagal)
+    if (findings.length === 0 && list.length > 0) {
+        console.warn(`[PARSER WARNING] ${list.length} item dari API tapi 0 findings ter-parse.`);
+        console.warn(`[PARSER WARNING] Sample keys: ${Object.keys(list[0] || {}).join(', ')}`);
+    }
+    
+    // ✅ FIX: Deteksi kalau seharusnya ada findings (dari item.name) tapi tidak ada yang punya risk_level
+    const hasExpectedFindings = list.length > 0 && list.some(i => i.name || i.vuln_id);
+    const allParsedAsInfo = findings.length > 0 && findings.every(f => f.riskLevel === 'info');
+    if (hasExpectedFindings && allParsedAsInfo && findings.length > 3) {
+        console.warn(`[PARSER WARNING] Semua ${findings.length} findings jadi "info" — mungkin struktur API berubah`);
+    }
+
     return { findingsCount: findings.length, severityCounts: counts, findings };
 }
 
@@ -234,15 +269,23 @@ async function scan(target, options = {}) {
     const deadline = Date.now() + timeoutMs;
 
     let statusInfo = null;
+    let lastStatus = null;
     while (Date.now() < deadline) {
         statusInfo = await getStatus(scanId, session);
         const state = statusInfo && statusInfo.status_name;
+        
+        // ✅ FIX: Log perubahan status (untuk debugging)
+        if (state !== lastStatus) {
+            console.log(`[SCAN ${scanId}] Status: ${state} (${statusInfo?.progress || 0}%)`);
+            lastStatus = state;
+        }
+        
         if (state === 'finished') break;
         if (['stopped', 'failed to start', 'connection error', 'timed out'].includes(state)) throw new Error(`scan ended with status: ${state}`);
         await sleep(pollIntervalMs);
     }
 
-    if (!statusInfo || statusInfo.status_name !== 'finished') throw new Error(`scan timed out`);
+    if (!statusInfo || statusInfo.status_name !== 'finished') throw new Error(`scan timed out setelah ${timeoutMs}ms`);
 
     let structuredOutput = null;
     let rawOutput = null;
